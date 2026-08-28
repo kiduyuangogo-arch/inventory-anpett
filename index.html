@@ -494,6 +494,9 @@
     color:#fff;
   }
 
+  .card.inline-edit .field{margin-bottom:0.5rem;}
+  .card.inline-edit .field:last-child{margin-bottom:0;}
+
   @media (max-width:480px){
     .tab{padding:0.5rem 0.8rem;font-size:0.82rem;}
     .topbar{padding:1rem 1rem 0.8rem;}
@@ -543,6 +546,10 @@
   <div class="panel" id="salePanel">
     <h2>Record sale</h2>
     <div class="form-grid">
+      <div class="field" style="grid-column:1/-1;">
+        <label>Search item</label>
+        <input type="text" id="s_search" placeholder="Type to filter the list below...">
+      </div>
       <div class="field" style="grid-column:1/-1;">
         <label>Item</label>
         <select id="s_item"></select>
@@ -676,6 +683,7 @@ let sales = [];
 let pin = '2026';
 let activeCat = 'all';
 let editingId = null;
+let inlineEditId = null;
 let mode = 'counter';
 let unlocked = false;
 
@@ -840,6 +848,8 @@ function matchesFilter(it, q){
 }
 
 function cardHtml(it){
+  if(mode==='backoffice' && inlineEditId===it.id) return inlineEditCardHtml(it);
+
   const low = isLow(it);
   const margin = it.sell>0 ? (((it.sell-it.cost)/it.sell)*100).toFixed(0) : '0';
   let body = `
@@ -862,6 +872,29 @@ function cardHtml(it){
     body += `<div class="cardactions"><button class="iconbtn" data-act="edit">Edit</button></div>`;
   }
   return `<div class="card cat-${it.category} ${low?'low':''}" data-id="${it.id}">${body}</div>`;
+}
+
+const UNIT_OPTIONS = ['pcs','kg','g','L','ml','bottle','pack','loaf','case'];
+function inlineEditCardHtml(it){
+  const unitOpts = UNIT_OPTIONS.map(u => `<option value="${u}" ${u===it.unit?'selected':''}>${u}</option>`).join('');
+  const deptOpts = DEPTS.map(d => `<option value="${d}" ${d===it.category?'selected':''}>${DEPT_LABEL[d]}</option>`).join('');
+  return `
+  <div class="card cat-${it.category} inline-edit" data-id="${it.id}">
+    <div class="field"><label>Name</label><input type="text" data-f="name" value="${it.name.replace(/"/g,'&quot;')}"></div>
+    <div class="field"><label>Department</label><select data-f="category">${deptOpts}</select></div>
+    <div class="form-grid" style="margin-top:0.5rem;">
+      <div class="field"><label>Qty</label><input type="number" step="0.1" data-f="qty" value="${it.qty}"></div>
+      <div class="field"><label>Unit</label><select data-f="unit">${unitOpts}</select></div>
+      <div class="field"><label>Cost</label><input type="number" step="0.01" data-f="cost" value="${it.cost}"></div>
+      <div class="field"><label>Sell</label><input type="number" step="0.01" data-f="sell" value="${it.sell}"></div>
+      <div class="field"><label>Reorder at</label><input type="number" step="0.1" data-f="low" value="${it.low}"></div>
+    </div>
+    <div class="cardactions" style="margin-top:0.6rem;">
+      <button class="btn primary" data-act="save-inline" style="padding:0.4rem 0.8rem;font-size:0.8rem;">Save</button>
+      <button class="btn ghost" data-act="cancel-inline" style="padding:0.4rem 0.8rem;font-size:0.8rem;color:var(--text-dark);border-color:var(--text-mute);">Cancel</button>
+      <button class="btn danger-btn" data-act="delete-inline" style="padding:0.4rem 0.8rem;font-size:0.8rem;">Delete</button>
+    </div>
+  </div>`;
 }
 
 function renderDeptSections(){
@@ -1224,6 +1257,7 @@ document.getElementById('deptSections').addEventListener('click', async (e)=>{
   const item = items.find(i=>i.id===id);
   if(!item) return;
   const act = e.target.dataset.act;
+
   if(act==='inc' || act==='dec'){
     const step = (item.unit==='kg' || item.unit==='L') ? 0.5 : 1;
     item.qty = Math.max(0, Number(item.qty) + (act==='inc'?step:-step));
@@ -1231,7 +1265,33 @@ document.getElementById('deptSections').addEventListener('click', async (e)=>{
     await saveData();
     render();
   }else if(act==='edit' && mode==='backoffice'){
-    openPanel('edit', item);
+    inlineEditId = item.id;
+    render();
+  }else if(act==='cancel-inline'){
+    inlineEditId = null;
+    render();
+  }else if(act==='save-inline'){
+    const getVal = (f) => card.querySelector(`[data-f="${f}"]`).value;
+    const name = getVal('name').trim();
+    if(!name){ showToast('Item needs a name', true); return; }
+    item.name = name;
+    item.category = getVal('category');
+    item.qty = parseFloat(getVal('qty')) || 0;
+    item.unit = getVal('unit');
+    item.cost = parseFloat(getVal('cost')) || 0;
+    item.sell = parseFloat(getVal('sell')) || 0;
+    item.low = parseFloat(getVal('low')) || 0;
+    const ok = await saveData();
+    inlineEditId = null;
+    render();
+    if(ok) showToast('Item updated ✓');
+  }else if(act==='delete-inline'){
+    if(!confirm(`Delete "${item.name}"?`)) return;
+    items = items.filter(i=>i.id!==id);
+    const ok = await saveData();
+    inlineEditId = null;
+    render();
+    if(ok) showToast('Item deleted ✓');
   }
 });
 
@@ -1253,20 +1313,28 @@ document.getElementById('txBody').addEventListener('click', async (e)=>{
   if(ok) showToast('Sale deleted ✓');
 });
 
-function populateSaleItemSelect(){
+function populateSaleItemSelect(filterText){
   const sel = document.getElementById('s_item');
+  const q = (filterText || '').trim().toLowerCase();
   let html = '';
+  let anyMatch = false;
   DEPTS.forEach(dept=>{
-    const list = items.filter(it=>it.category===dept);
+    const list = items.filter(it => it.category===dept && (!q || it.name.toLowerCase().includes(q)));
     if(list.length===0) return;
-    html += `<optgroup label="${DEPT_LABEL[dept]}">`;
+    anyMatch = true;
+    html += `<optgroup label="${DEPT_LABEL[dept]} (${list.length})">`;
     list.forEach(it=> html += `<option value="${it.id}">${it.name} (${Number(it.qty)} ${it.unit} in stock)</option>`);
     html += `</optgroup>`;
   });
-  sel.innerHTML = html;
+  sel.innerHTML = anyMatch ? html : '<option disabled selected>No items match your search</option>';
 }
 
+document.getElementById('s_search').addEventListener('input', (e)=>{
+  populateSaleItemSelect(e.target.value);
+});
+
 document.getElementById('saleBtn').addEventListener('click', ()=>{
+  document.getElementById('s_search').value = '';
   populateSaleItemSelect();
   document.getElementById('s_qty').value = '';
   document.getElementById('s_code').value = '';
