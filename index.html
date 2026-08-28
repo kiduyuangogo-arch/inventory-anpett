@@ -14,6 +14,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <style>
   :root{
     --ink:#0F2A24;
@@ -528,6 +529,15 @@
     <input type="text" id="search" placeholder="Search items...">
     <button class="btn sale" id="saleBtn">Record sale</button>
     <button class="btn ghost" id="addBtn" style="display:none;">+ Add item</button>
+    <button class="btn ghost" id="importBtn" style="display:none;">Import stock (Excel/CSV)</button>
+    <select id="importDeptSelect" style="display:none;padding:0.5rem 0.6rem;border-radius:4px;border:1.5px solid var(--paper-dim);background:var(--ink-3);color:var(--paper);font-family:var(--font-body);font-size:0.85rem;">
+      <option value="">Auto-detect department (or use file's column)</option>
+      <option value="restaurant">All rows are Restaurant</option>
+      <option value="liquor">All rows are Liquor</option>
+      <option value="minimart">All rows are Minimart</option>
+      <option value="butchery">All rows are Butchery</option>
+    </select>
+    <input type="file" id="importInput" accept=".xlsx,.xls,.csv" style="display:none;">
   </div>
 
   <div class="panel" id="salePanel">
@@ -757,6 +767,8 @@ function setMode(newMode){
     ? 'Back office — cost, margin and sales reports'
     : 'Restaurant · Liquor · Minimart · Butchery';
   document.getElementById('addBtn').style.display = mode==='backoffice' ? 'inline-block' : 'none';
+  document.getElementById('importBtn').style.display = mode==='backoffice' ? 'inline-block' : 'none';
+  document.getElementById('importDeptSelect').style.display = mode==='backoffice' ? 'inline-block' : 'none';
   document.getElementById('reportWrap').style.display = mode==='backoffice' ? 'block' : 'none';
   document.getElementById('settingsRow').style.display = mode==='backoffice' ? 'flex' : 'none';
   document.getElementById('txTitle').textContent = mode==='backoffice' ? 'Sales log' : "Today's sales";
@@ -894,7 +906,7 @@ function renderTx(){
   if(list.length===0){ body.innerHTML = '<div class="noty">No sales recorded yet.</div>'; return; }
   const showCost = mode==='backoffice';
   body.innerHTML = `<table class="txtable"><thead><tr>
-    <th>Time</th><th>Dept</th><th>Item</th><th>Qty</th><th>Payment</th><th>Code</th><th>Amount</th>${showCost?'<th>Profit</th>':''}
+    <th>Time</th><th>Dept</th><th>Item</th><th>Qty</th><th>Payment</th><th>Code</th><th>Amount</th>${showCost?'<th>Profit</th>':''}${showCost?'<th></th>':''}
   </tr></thead><tbody>${list.slice(0,100).map(s=>{
     const time = new Date(s.ts).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
     const profit = (s.total - s.cost*s.qty);
@@ -907,6 +919,7 @@ function renderTx(){
       <td>${s.code || '—'}</td>
       <td>${fmtMoney(s.total)}</td>
       ${showCost?`<td>${fmtMoney(profit)}</td>`:''}
+      ${showCost?`<td><button class="iconbtn" data-del-sale="${s.id}">Delete</button></td>`:''}
     </tr>`;
   }).join('')}</tbody></table>`;
 }
@@ -993,6 +1006,141 @@ function exportStockCsv(){
 
 document.getElementById('exportSalesBtn').addEventListener('click', exportSalesCsv);
 document.getElementById('exportStockBtn').addEventListener('click', exportStockCsv);
+
+document.getElementById('importBtn').addEventListener('click', ()=> document.getElementById('importInput').click());
+document.getElementById('importInput').addEventListener('change', (e)=>{
+  const file = e.target.files[0];
+  e.target.value = '';
+  if(file) handleImportFile(file);
+});
+
+const HEADER_ALIASES = {
+  item: ['item','name','product','description','product name','item name','display name'],
+  quantity: ['quantity','qty','stock','count','stock qty','stock quantity','quantity on hand'],
+  unit: ['unit','uom','units'],
+  cost: ['cost price','cost','buying price','purchase price','wholesale price','average cost'],
+  sell: ['sell price','sale price','price','selling price','retail price','sales price'],
+  low: ['reorder at','low stock','reorder level','min stock','minimum stock','low stock at']
+};
+function findField(norm, aliases){
+  for(const a of aliases){ if(norm[a] !== undefined && norm[a] !== '') return norm[a]; }
+  return undefined;
+}
+
+const LIQUOR_WORDS = ['gin','vodka','whiskey','whisky','rum','beer','lager','wine','stout','cider','brandy','vsop','cognac','tusker','guiness','guinness','hennessy','smirnoff','captain morgan','bond 7','viceroy','kibao','chrome','gilbeys','richot','v&a','vat 69','johnnie walker','jameson','baileys','amarula','konyagi','vermouth','can 500ml','can 300ml'];
+const BUTCHERY_WORDS = ['beef','chicken','goat','mutton','pork','sausage','mince','liver','meat','bacon'];
+function guessDepartment(name){
+  const n = name.toLowerCase();
+  const hasWord = (w) => new RegExp('\\b' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(n);
+  if(LIQUOR_WORDS.some(hasWord)) return 'liquor';
+  if(BUTCHERY_WORDS.some(hasWord)) return 'butchery';
+  return 'minimart';
+}
+
+// Maps real-world category labels (e.g. an Odoo export's "Goods - Wines and Spirits")
+// onto our four departments. Checked as substrings, case-insensitive.
+const CATEGORY_KEYWORD_MAP = [
+  { match: 'restaurant', dept: 'restaurant' },
+  { match: 'butcher', dept: 'butchery' },
+  { match: 'wine', dept: 'liquor' },
+  { match: 'spirit', dept: 'liquor' },
+  { match: 'liquor', dept: 'liquor' },
+  { match: 'beer', dept: 'liquor' },
+  { match: 'shop', dept: 'minimart' },
+  { match: 'grocery', dept: 'minimart' },
+  { match: 'minimart', dept: 'minimart' }
+];
+// Category text containing any of these means "not a physical stock item" — skip on import.
+const CATEGORY_SKIP_WORDS = ['service'];
+
+function mapCategoryText(raw){
+  const c = raw.trim().toLowerCase();
+  if(!c) return { dept: undefined, skip: false };
+  if(CATEGORY_SKIP_WORDS.some(w => c.includes(w))) return { dept: undefined, skip: true };
+  const exact = DEPTS.find(d => d === c) || DEPTS.find(d => DEPT_LABEL[d].toLowerCase() === c);
+  if(exact) return { dept: exact, skip: false };
+  const found = CATEGORY_KEYWORD_MAP.find(m => c.includes(m.match));
+  return { dept: found ? found.dept : undefined, skip: false };
+}
+
+async function handleImportFile(file){
+  let rows;
+  try{
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, { type: 'array' });
+    const sheet = wb.Sheets[wb.SheetNames[0]];
+    rows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+  }catch(e){
+    console.error('Import read error', e);
+    showToast('Could not read that file — is it a valid Excel or CSV?', true);
+    return;
+  }
+
+  if(!rows || rows.length===0){
+    showToast('No rows found in that file', true);
+    return;
+  }
+
+  const forcedDept = document.getElementById('importDeptSelect').value;
+
+  let added = 0, updated = 0, skipped = 0, autoGuessed = 0;
+  rows.forEach(row=>{
+    const norm = {};
+    Object.keys(row).forEach(k => norm[String(k).trim().toLowerCase()] = row[k]);
+
+    const name = String(findField(norm, HEADER_ALIASES.item) || '').trim();
+    if(!name){ skipped++; return; }
+
+    const categoryRaw = String(norm['department'] || norm['category'] || norm['product category'] || '').trim();
+    const catResult = mapCategoryText(categoryRaw);
+    if(catResult.skip){ skipped++; return; }
+
+    let dept = forcedDept || catResult.dept;
+    if(!dept){ dept = guessDepartment(name); autoGuessed++; }
+
+    const readNum = (val) => {
+      if(val === '' || val === undefined || val === null) return undefined;
+      const n = parseFloat(val);
+      return isNaN(n) ? undefined : n;
+    };
+    const qty = readNum(findField(norm, HEADER_ALIASES.quantity));
+    const unitRaw = findField(norm, HEADER_ALIASES.unit);
+    const unit = unitRaw ? String(unitRaw).trim() : undefined;
+    const cost = readNum(findField(norm, HEADER_ALIASES.cost));
+    const sell = readNum(findField(norm, HEADER_ALIASES.sell));
+    const low = readNum(findField(norm, HEADER_ALIASES.low));
+
+    const existing = items.find(it => it.category===dept && it.name.toLowerCase()===name.toLowerCase());
+    if(existing){
+      if(qty!==undefined) existing.qty = qty;
+      if(unit) existing.unit = unit;
+      if(cost!==undefined) existing.cost = cost;
+      if(sell!==undefined) existing.sell = sell;
+      if(low!==undefined) existing.low = low;
+      updated++;
+    }else{
+      items.push({
+        id: genId('it'),
+        name, category: dept,
+        qty: qty ?? 0, unit: unit || 'pcs',
+        cost: cost ?? 0, sell: sell ?? 0, low: low ?? 0
+      });
+      added++;
+    }
+  });
+
+  if(added===0 && updated===0){
+    showToast('No valid rows found — check the file has an Item/Name column', true);
+    return;
+  }
+
+  const ok = await saveData();
+  render();
+  if(ok){
+    const guessNote = autoGuessed ? ` — ${autoGuessed} auto-sorted by name, review these` : '';
+    showToast(`Import done ✓ ${added} added, ${updated} updated${skipped ? `, ${skipped} skipped` : ''}${guessNote}`);
+  }
+}
 
 document.getElementById('tabs').addEventListener('click', e=>{
   const btn = e.target.closest('.tab');
@@ -1085,6 +1233,24 @@ document.getElementById('deptSections').addEventListener('click', async (e)=>{
   }else if(act==='edit' && mode==='backoffice'){
     openPanel('edit', item);
   }
+});
+
+document.getElementById('txBody').addEventListener('click', async (e)=>{
+  const btn = e.target.closest('[data-del-sale]');
+  if(!btn || mode!=='backoffice') return;
+  const saleId = btn.dataset.delSale;
+  const sale = sales.find(s=>s.id===saleId);
+  if(!sale) return;
+  if(!confirm(`Delete this sale (${sale.name}, ${fmtMoney(sale.total)})? Stock will be added back if the item still exists.`)) return;
+
+  const item = items.find(i=>i.id===sale.itemId);
+  if(item){
+    item.qty = Math.round((Number(item.qty) + Number(sale.qty)) * 100) / 100;
+  }
+  sales = sales.filter(s=>s.id!==saleId);
+  const ok = await saveData();
+  render();
+  if(ok) showToast('Sale deleted ✓');
 });
 
 function populateSaleItemSelect(){
