@@ -13,8 +13,7 @@
 <link rel="icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
   :root{
     --ink:#0F2A24;
@@ -465,6 +464,35 @@
   .settingsrow{margin:1rem 1.5rem 0;display:flex;gap:0.6rem;align-items:center;flex-wrap:wrap;}
   .settingsrow input{padding:0.5rem 0.7rem;border-radius:4px;border:1px solid var(--paper-dim);font-family:var(--font-mono);}
 
+  #toast{
+    position:fixed;
+    left:50%;
+    bottom:24px;
+    transform:translateX(-50%) translateY(20px);
+    background:var(--brass);
+    color:var(--text-dark);
+    font-family:var(--font-display);
+    font-weight:700;
+    text-transform:uppercase;
+    letter-spacing:0.03em;
+    font-size:0.95rem;
+    padding:0.7rem 1.4rem;
+    border-radius:6px;
+    box-shadow:0 6px 20px rgba(0,0,0,0.4);
+    opacity:0;
+    pointer-events:none;
+    transition:opacity 0.2s, transform 0.2s;
+    z-index:100;
+  }
+  #toast.show{
+    opacity:1;
+    transform:translateX(-50%) translateY(0);
+  }
+  #toast.show.error{
+    background:var(--danger);
+    color:#fff;
+  }
+
   @media (max-width:480px){
     .tab{padding:0.5rem 0.8rem;font-size:0.82rem;}
     .topbar{padding:1rem 1rem 0.8rem;}
@@ -614,21 +642,13 @@
 
 <script>
 /* ============================================================
-   FIREBASE SETUP — paste your own project's config below.
-   Get this from: Firebase console → Project settings → General
-   → Your apps → SDK setup and configuration → Config.
+   SUPABASE SETUP — paste your own project's values below.
+   Get these from: Supabase dashboard → Project settings → API
+   (you need the "Project URL" and the "anon public" key).
    ============================================================ */
-const firebaseConfig = {
-  apiKey: "PASTE_YOUR_API_KEY",
-  authDomain: "PASTE_YOUR_PROJECT.firebaseapp.com",
-  projectId: "PASTE_YOUR_PROJECT_ID",
-  storageBucket: "PASTE_YOUR_PROJECT.appspot.com",
-  messagingSenderId: "PASTE_YOUR_SENDER_ID",
-  appId: "PASTE_YOUR_APP_ID"
-};
-firebase.initializeApp(firebaseConfig);
-const db = firebase.firestore();
-const storeDocRef = db.collection('store').doc('data');
+const SUPABASE_URL = "https://kzatdzvmnyczqdgdtkfn.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_ZeIeBRX8EfFIXIeWtDTgpA_tD2EERva";
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(()=>{}));
@@ -664,32 +684,62 @@ function genId(prefix){ return prefix + '_' + Date.now() + '_' + Math.random().t
 function todayKey(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function monthKey(dateKey){ return dateKey.slice(0,7); }
 
-let suppressNextSnapshot = false;
+async function loadData(){
+  const { data, error } = await sb.from('store_data').select('*').eq('id', 1).maybeSingle();
+  if(error){
+    console.error('Supabase error', error);
+    document.getElementById('modeSub').textContent = 'Could not connect — check your Supabase config and internet connection.';
+    return;
+  }
+  if(data){
+    items = data.items || [];
+    sales = data.sales || [];
+    pin = data.pin || '2026';
+  }else{
+    items = seedItems.map(s=>({...s, id: genId('it')}));
+    sales = [];
+    pin = '2026';
+    await sb.from('store_data').insert({ id: 1, items, sales, pin });
+  }
+  render();
+  subscribeRealtime();
+}
 
-function loadData(){
-  storeDocRef.onSnapshot(async (doc)=>{
-    if(doc.exists){
-      const data = doc.data();
-      items = data.items || [];
-      sales = data.sales || [];
-      pin = data.pin || '2026';
+function subscribeRealtime(){
+  sb.channel('store_data_changes')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'store_data' }, (payload)=>{
+      const row = payload.new;
+      if(!row) return;
+      items = row.items || [];
+      sales = row.sales || [];
+      pin = row.pin || '2026';
       render();
-    }else{
-      items = seedItems.map(s=>({...s, id: genId('it')}));
-      sales = [];
-      pin = '2026';
-      await saveData();
-    }
-  }, (err)=>{
-    console.error('Firestore error', err);
-    document.getElementById('modeSub').textContent = 'Could not connect — check your Firebase config and internet connection.';
-  });
+    })
+    .subscribe();
 }
 
 async function saveData(){
-  try{
-    await storeDocRef.set({items, sales, pin});
-  }catch(e){ console.error('Save error', e); alert('Could not save — check your connection.'); }
+  const { error } = await sb.from('store_data').update({ items, sales, pin }).eq('id', 1);
+  if(error){
+    console.error('Save error', error);
+    showToast('Could not save — check your connection.', true);
+    return false;
+  }
+  return true;
+}
+
+let toastTimer = null;
+function showToast(message, isError){
+  let el = document.getElementById('toast');
+  if(!el){
+    el = document.createElement('div');
+    el.id = 'toast';
+    document.body.appendChild(el);
+  }
+  el.textContent = message;
+  el.className = 'toast show' + (isError ? ' error' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>{ el.className = 'toast'; }, 2600);
 }
 
 function fmtMoney(n){ return CUR + ' ' + Number(n||0).toLocaleString(undefined,{minimumFractionDigits:0,maximumFractionDigits:2}); }
@@ -943,24 +993,32 @@ document.getElementById('saveBtn').addEventListener('click', async ()=>{
     sell: parseFloat(document.getElementById('f_sell').value) || 0,
     low: parseFloat(document.getElementById('f_low').value) || 0
   };
+  const wasEdit = !!editingId;
   if(editingId){
     const idx = items.findIndex(i=>i.id===editingId);
     if(idx>-1) items[idx] = {...items[idx], ...data};
   }else{
     items.push({...data, id: genId('it')});
   }
-  await saveData();
+  const itemBtnEl = document.getElementById('saveBtn');
+  itemBtnEl.disabled = true;
+  itemBtnEl.textContent = 'Saving...';
+  const ok = await saveData();
+  itemBtnEl.disabled = false;
+  itemBtnEl.textContent = 'Save item';
   closePanel();
   render();
+  if(ok) showToast(wasEdit ? 'Item updated ✓' : 'Item added ✓');
 });
 
 document.getElementById('deleteBtn').addEventListener('click', async ()=>{
   if(!editingId) return;
   if(!confirm('Delete this item?')) return;
   items = items.filter(i=>i.id!==editingId);
-  await saveData();
+  const ok = await saveData();
   closePanel();
   render();
+  if(ok) showToast('Item deleted ✓');
 });
 
 document.getElementById('deptSections').addEventListener('click', async (e)=>{
@@ -1041,9 +1099,19 @@ document.getElementById('saleSaveBtn').addEventListener('click', async ()=>{
     dateKey: todayKey()
   });
   item.qty = Math.max(0, Math.round((Number(item.qty)-qty)*100)/100);
-  await saveData();
-  document.getElementById('salePanel').classList.remove('open');
-  render();
+
+  const saleBtnEl = document.getElementById('saleSaveBtn');
+  saleBtnEl.disabled = true;
+  saleBtnEl.textContent = 'Saving...';
+  const ok = await saveData();
+  saleBtnEl.disabled = false;
+  saleBtnEl.textContent = 'Save sale';
+
+  if(ok){
+    document.getElementById('salePanel').classList.remove('open');
+    render();
+    showToast(`Sale recorded ✓ ${fmtMoney(qty*item.sell)}`);
+  }
 });
 
 loadData();
