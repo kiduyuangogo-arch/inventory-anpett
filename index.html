@@ -618,6 +618,10 @@
   <div class="reportwrap" id="reportWrap" style="display:none;">
     <h3>Monthly report — revenue vs cost</h3>
     <div id="reportBody"></div>
+    <div class="panel-actions" style="margin-top:0.9rem;">
+      <button class="btn ghost" id="exportSalesBtn">Download sales (CSV)</button>
+      <button class="btn ghost" id="exportStockBtn">Download stock (CSV)</button>
+    </div>
   </div>
 
   <div class="settingsrow" id="settingsRow" style="display:none;">
@@ -945,6 +949,50 @@ function render(){
   renderTx();
   renderReport();
 }
+
+function csvField(val){
+  const s = String(val==null ? '' : val);
+  if(/[",\n]/.test(s)) return '"' + s.replace(/"/g,'""') + '"';
+  return s;
+}
+
+function downloadCsv(filename, rows){
+  const csv = rows.map(row => row.map(csvField).join(',')).join('\r\n');
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function exportSalesCsv(){
+  const rows = [['Date','Time','Department','Item','Quantity','Unit','Payment','Transaction code','Sell price','Revenue (KSh)','Cost (KSh)','Profit (KSh)']];
+  sales.forEach(s=>{
+    const time = new Date(s.ts).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+    const cost = (s.cost||0) * s.qty;
+    rows.push([
+      s.dateKey, time, DEPT_LABEL[s.category]||s.category, s.name, s.qty, s.unit,
+      s.payment, s.code || '', s.sell, s.total, cost.toFixed(2), (s.total-cost).toFixed(2)
+    ]);
+  });
+  downloadCsv(`anpett-sales-${todayKey()}.csv`, rows);
+}
+
+function exportStockCsv(){
+  const rows = [['Department','Item','Quantity','Unit','Cost price','Sell price','Margin %','Reorder at']];
+  items.forEach(it=>{
+    const margin = it.sell>0 ? (((it.sell-it.cost)/it.sell)*100).toFixed(0) : '0';
+    rows.push([DEPT_LABEL[it.category]||it.category, it.name, it.qty, it.unit, it.cost, it.sell, margin, it.low]);
+  });
+  downloadCsv(`anpett-stock-${todayKey()}.csv`, rows);
+}
+
+document.getElementById('exportSalesBtn').addEventListener('click', exportSalesCsv);
+document.getElementById('exportStockBtn').addEventListener('click', exportStockCsv);
 
 document.getElementById('tabs').addEventListener('click', e=>{
   const btn = e.target.closest('.tab');
