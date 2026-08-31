@@ -863,9 +863,9 @@ function cardHtml(it){
   }
   body += `
     <div class="qtybox">
-      <button class="qtybtn" data-act="dec">−</button>
+      ${mode==='backoffice' ? '<button class="qtybtn" data-act="dec">−</button>' : ''}
       <span class="qtyval">${Number(it.qty)} ${it.unit}</span>
-      <button class="qtybtn" data-act="inc">+</button>
+      ${mode==='backoffice' ? '<button class="qtybtn" data-act="inc">+</button>' : ''}
     </div>
     <div class="rowline"><span>Reorder at</span><b>${it.low} ${it.unit}</b></div>`;
   if(mode==='backoffice'){
